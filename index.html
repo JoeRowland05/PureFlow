@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>PureFlow | UN SDG 6.3 Interactive Freshwater Simulation</title>
+  
+  <!-- Google Fonts: Inter & Outfit -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Outfit:wght@400;600;700;800&display=swap" rel="stylesheet">
+  
+  <!-- Font Awesome Icons -->
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+  
+  <!-- Stylesheet -->
+  <link rel="stylesheet" href="style.css">
+
+  <!-- Three.js and OrbitControls via CDN -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+</head>
+<body>
+  <div class="app-container">
+    <!-- TOP NAVIGATION BAR -->
+    <header class="top-header">
+      <div class="brand">
+        <div class="brand-logo">
+          <i class="fa-solid fa-water"></i>
+        </div>
+        <div class="brand-text">
+          <h1>PureFlow <span class="badge-sdg">SDG 6.3</span></h1>
+          <p class="subtitle">Freshwater Pollution & Ecological Dynamics Simulator</p>
+        </div>
+      </div>
+      
+      <div class="header-badges">
+        <div class="sdg-pill" title="United Nations Sustainable Development Goal 6.3">
+          <span class="sdg-number">6</span>
+          <span class="sdg-target">Target 6.3: Halve Untreated Wastewater & Reduce Pollution</span>
+        </div>
+        <div class="sound-toggle-btn" id="soundToggle" title="Toggle Sound FX">
+          <i class="fa-solid fa-volume-high"></i>
+          <span>Audio: ON</span>
+        </div>
+      </div>
+    </header>
+
+    <!-- SPLIT SCREEN LAYOUT -->
+    <main class="main-content">
+      <!-- LEFT PANEL: 3D RIVER CROSS-SECTION (70%) -->
+      <section class="viewport-section" id="viewportSection">
+        <!-- 3D Canvas Mount -->
+        <div id="canvas-container"></div>
+
+        <!-- 3D Overlay Badges & Controls -->
+        <div class="viewport-overlay top-left">
+          <div class="view-indicator">
+            <span class="live-dot"></span>
+            <span>3D CROSS-SECTION SIMULATOR</span>
+          </div>
+          <div class="controls-hint">
+            <i class="fa-solid fa-arrow-pointer"></i> Drag to Orbit | Scroll to Zoom | Right-click to Pan
+          </div>
+        </div>
+
+        <!-- Camera Preset Pills -->
+        <div class="viewport-overlay top-right camera-presets">
+          <button class="cam-btn active" data-cam="default" title="Standard Cross-Section Angle">
+            <i class="fa-solid fa-cube"></i> Cross-Section
+          </button>
+          <button class="cam-btn" data-cam="underwater" title="Submerged View">
+            <i class="fa-solid fa-fish"></i> Submerged
+          </button>
+          <button class="cam-btn" data-cam="surface" title="Water Surface View">
+            <i class="fa-solid fa-water"></i> Surface
+          </button>
+        </div>
+
+        <!-- River Status HUD Banner on top of water -->
+        <div class="water-condition-banner" id="waterConditionBanner">
+          <div class="status-icon"><i class="fa-solid fa-shield-heart"></i></div>
+          <div class="status-info">
+            <span class="status-label">RIVER CONDITION:</span>
+            <span class="status-val" id="conditionValue">PRISTINE ECOSYSTEM</span>
+          </div>
+        </div>
+
+        <!-- Floating Action Notification Banner -->
+        <div class="action-notification" id="actionToast">
+          <i class="fa-solid fa-circle-info"></i>
+          <span id="actionToastText">Interactive simulation loaded. Drop items to test aquatic impact.</span>
+        </div>
+
+        <!-- BOTTOM INTERACTIVE CONTROLS BAR -->
+        <div class="action-toolbar">
+          <div class="toolbar-label">
+            <i class="fa-solid fa-hand-holding-droplet"></i>
+            <span>INTERVENE & OBSERVE:</span>
+          </div>
+          
+          <div class="buttons-grid">
+            <button class="action-btn bad-btn" id="btnPlasticStraw" title="Drop non-biodegradable synthetic polymer straw">
+              <span class="btn-badge bad"><i class="fa-solid fa-triangle-exclamation"></i> BAD</span>
+              <div class="btn-content">
+                <i class="fa-solid fa-wine-glass-empty"></i>
+                <span>Drop Plastic Straw</span>
+              </div>
+            </button>
+
+            <button class="action-btn good-btn" id="btnPaperStraw" title="Drop certified biodegradable plant cellulose straw">
+              <span class="btn-badge good"><i class="fa-solid fa-leaf"></i> GOOD</span>
+              <div class="btn-content">
+                <i class="fa-solid fa-seedling"></i>
+                <span>Drop Paper Straw</span>
+              </div>
+            </button>
+
+            <button class="action-btn bad-btn" id="btnChemicalCleaner" title="Pour synthetic phosphates and caustic surfactants">
+              <span class="btn-badge bad"><i class="fa-solid fa-skull-crossbones"></i> BAD</span>
+              <div class="btn-content">
+                <i class="fa-solid fa-flask-vial"></i>
+                <span>Pour Chemical Cleaner</span>
+              </div>
+            </button>
+
+            <button class="action-btn good-btn" id="btnEcoCleaner" title="Pour biodegradable probiotic bacterial cleaner">
+              <span class="btn-badge good"><i class="fa-solid fa-recycle"></i> GOOD</span>
+              <div class="btn-content">
+                <i class="fa-solid fa-pump-soap"></i>
+                <span>Pour Eco Cleaner</span>
+              </div>
+            </button>
+
+            <button class="action-btn bad-btn" id="btnCookingOil" title="Pour viscous hydrophobic grease / used cooking oil">
+              <span class="btn-badge bad"><i class="fa-solid fa-oil-well"></i> BAD</span>
+              <div class="btn-content">
+                <i class="fa-solid fa-droplet"></i>
+                <span>Pour Cooking Oil</span>
+              </div>
+            </button>
+
+            <button class="action-btn reset-btn" id="btnResetRiver" title="Restore river to pristine natural baseline">
+              <div class="btn-content">
+                <i class="fa-solid fa-rotate-left"></i>
+                <span>Reset River</span>
+              </div>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- RIGHT PANEL: WATER HEALTH VISUALISATION (30%) -->
+      <aside class="dashboard-section" id="dashboardSection">
+        <div class="dashboard-header">
+          <div class="dash-title-group">
+            <h2><i class="fa-solid fa-chart-line"></i> Water Health Visualisation</h2>
+            <p>Live Bio-Physicochemical Telemetry</p>
+          </div>
+          <div class="overall-health-ring">
+            <svg class="ring-svg" viewBox="0 0 100 100">
+              <circle class="ring-bg" cx="50" cy="50" r="40"></circle>
+              <circle class="ring-fill" id="healthRingCircle" cx="50" cy="50" r="40" stroke-dasharray="251.2" stroke-dashoffset="0"></circle>
+            </svg>
+            <div class="ring-label">
+              <span class="ring-number" id="overallScoreText">95</span>
+              <span class="ring-caption">WQI</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- CORE METRICS BARS -->
+        <div class="metrics-card">
+          <h3 class="card-title"><i class="fa-solid fa-gauge-high"></i> Core Water Quality Index</h3>
+
+          <!-- Metric 1: Water Clarity % -->
+          <div class="metric-item">
+            <div class="metric-info">
+              <div class="metric-name">
+                <i class="fa-solid fa-droplet text-blue"></i>
+                <span>Water Clarity</span>
+              </div>
+              <span class="metric-val" id="valClarity">95%</span>
+            </div>
+            <div class="progress-bar-track">
+              <div class="progress-bar-fill fill-clarity" id="barClarity" style="width: 95%;"></div>
+            </div>
+            <div class="metric-subtext">
+              <span>Turbid / Murky</span>
+              <span>Crystal Clear</span>
+            </div>
+          </div>
+
+          <!-- Metric 2: Plastic Pollution % -->
+          <div class="metric-item">
+            <div class="metric-info">
+              <div class="metric-name">
+                <i class="fa-solid fa-trash-can text-danger"></i>
+                <span>Plastic Pollution</span>
+              </div>
+              <span class="metric-val" id="valPlastic">5%</span>
+            </div>
+            <div class="progress-bar-track">
+              <div class="progress-bar-fill fill-plastic" id="barPlastic" style="width: 5%;"></div>
+            </div>
+            <div class="metric-subtext">
+              <span>Zero Microplastics</span>
+              <span>Severe Saturation</span>
+            </div>
+          </div>
+
+          <!-- Metric 3: Ecosystem Health % -->
+          <div class="metric-item">
+            <div class="metric-info">
+              <div class="metric-name">
+                <i class="fa-solid fa-heart-pulse text-green"></i>
+                <span>Ecosystem Health</span>
+              </div>
+              <span class="metric-val" id="valEcosystem">92%</span>
+            </div>
+            <div class="progress-bar-track">
+              <div class="progress-bar-fill fill-ecosystem" id="barEcosystem" style="width: 92%;"></div>
+            </div>
+            <div class="metric-subtext">
+              <span>Anoxic / Dead Zone</span>
+              <span>Thriving Biodiversity</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- REAL-TIME TELEMETRY SENSORS -->
+        <div class="telemetry-grid">
+          <div class="telemetry-box" id="boxDO">
+            <div class="box-icon"><i class="fa-solid fa-lungs"></i></div>
+            <div class="box-data">
+              <span class="sensor-label">Dissolved O₂</span>
+              <span class="sensor-val" id="valDO">8.6 <small>mg/L</small></span>
+              <span class="sensor-status status-good" id="statusDO">Saturated</span>
+            </div>
+          </div>
+
+          <div class="telemetry-box" id="boxTurbidity">
+            <div class="box-icon"><i class="fa-solid fa-smog"></i></div>
+            <div class="box-data">
+              <span class="sensor-label">Turbidity</span>
+              <span class="sensor-val" id="valTurbidity">1.8 <small>NTU</small></span>
+              <span class="sensor-status status-good" id="statusTurbidity">Clear</span>
+            </div>
+          </div>
+
+          <div class="telemetry-box" id="boxDebrisCount">
+            <div class="box-icon"><i class="fa-solid fa-microchip"></i></div>
+            <div class="box-data">
+              <span class="sensor-label">Anthropogenic Waste</span>
+              <span class="sensor-val" id="valDebrisCount">0 <small>items</small></span>
+              <span class="sensor-status status-good" id="statusDebris">Pristine</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- REAL-WORLD IMPACT EXPLANATION PANEL -->
+        <div class="impact-card">
+          <div class="impact-header">
+            <div class="impact-pill" id="impactPill">
+              <i class="fa-solid fa-circle-check"></i>
+              <span id="impactTypeTitle">Pristine Baseline</span>
+            </div>
+            <span class="timestamp" id="impactTimestamp">Active state</span>
+          </div>
+
+          <h4 class="impact-title" id="impactItemName">Natural River Ecosystem Equilibrium</h4>
+          
+          <div class="impact-text" id="impactDescription">
+            The freshwater cross-section is currently in a healthy, biodiverse equilibrium. Submerged macrophytes actively generate dissolved oxygen through photosynthesis, supporting benthic macroinvertebrates and fish. Chemical contamination is near zero.
+          </div>
+
+          <div class="sdg-connection-box" id="impactSdgConnection">
+            <div class="sdg-box-header">
+              <i class="fa-solid fa-bullseye"></i>
+              <strong>UN SDG 6.3 Scientific Insight:</strong>
+            </div>
+            <p id="impactSdgDetail">
+              Target 6.3 calls for improving water quality by eliminating dumping, halving untreated wastewater, and significantly increasing safe water recycling globally.
+            </p>
+          </div>
+        </div>
+
+        <!-- EVENT HISTORY LOG -->
+        <div class="history-card">
+          <div class="history-title">
+            <span><i class="fa-solid fa-clock-rotate-left"></i> Intervention Log</span>
+            <span class="history-count" id="historyCount">0 events</span>
+          </div>
+          <ul class="history-list" id="historyList">
+            <li class="history-empty">No pollutants or treatments applied yet. Click buttons to simulate impact.</li>
+          </ul>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <!-- Main JavaScript File -->
+  <script src="app.js"></script>
+</body>
+</html>

@@ -98,19 +98,20 @@
         const osc = ctx.createOscillator();
         const gain = ctx.createGain();
 
-        const startFreq = 400 + Math.random() * 200;
+        const startFreq = 540 + Math.random() * 280;
         osc.type = 'sine';
         osc.frequency.setValueAtTime(startFreq, now);
-        osc.frequency.exponentialRampToValueAtTime(startFreq * 2.2, now + 0.12);
+        osc.frequency.exponentialRampToValueAtTime(startFreq * 1.9, now + 0.065);
 
-        gain.gain.setValueAtTime(0.12, now);
-        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+        gain.gain.setValueAtTime(0.001, now);
+        gain.gain.linearRampToValueAtTime(0.035, now + 0.012);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.075);
 
         osc.connect(gain);
         gain.connect(ctx.destination);
 
         osc.start(now);
-        osc.stop(now + 0.13);
+        osc.stop(now + 0.08);
       } catch (e) {}
     }
 
@@ -198,10 +199,13 @@
   const container = document.getElementById('canvas-container');
   let scene, camera, renderer, controls;
   let waterSurfaceMesh, waterSurfaceGeometry;
-  let riverBedMesh;
+  let riverBedMesh, causticOverlayMesh, causticTex1, surfaceBumpTex;
   let aquaticPlants = [];
+  let plantMaterials = [];
   let fishSchool = [];
   let bubbleParticleGroup = [];
+  let bubblePopPool = [];
+  let lastBubbleSoundTime = 0;
   let activeFloatingItems = [];
   let activePourStreams = [];
   let activeOilSlicks = [];
@@ -263,13 +267,17 @@
   }
 
   // =========================================================================
-  // LIGHTING
+  // LIGHTING & SHIMMER
   // =========================================================================
-  let sunLight, causticLight, underwaterAmbience;
+  let sunLight, causticLight, causticLight2, underwaterAmbience;
 
   function setupLighting() {
-    // Ambient light
-    underwaterAmbience = new THREE.AmbientLight(0x285984, 1.2);
+    // Soft sky-to-riverbed ambient bounce
+    const hemiLight = new THREE.HemisphereLight(0x8be2ff, 0x2b3628, 0.55);
+    scene.add(hemiLight);
+
+    // Underwater ambient fill
+    underwaterAmbience = new THREE.AmbientLight(0x285984, 1.0);
     scene.add(underwaterAmbience);
 
     // Directional sunlight shining from top-angle
@@ -286,104 +294,323 @@
     sunLight.shadow.camera.bottom = -9;
     scene.add(sunLight);
 
-    // Subtle blue rim light from the back
-    const rimLight = new THREE.DirectionalLight(0x00d2ff, 0.8);
-    rimLight.position.set(-6, -2, -8);
+    // Subtle cool rim light from the back
+    const rimLight = new THREE.DirectionalLight(0x00d2ff, 0.75);
+    rimLight.position.set(-6, -1.5, -8);
     scene.add(rimLight);
 
-    // Underwater Caustic Spotlight
-    causticLight = new THREE.PointLight(0x66f0ff, 1.5, 12, 1.2);
-    causticLight.position.set(0, WATER_LEVEL - 0.2, 0);
+    // Dual Underwater Caustic Lights (drift gently in animate() for floor & rock shimmer)
+    causticLight = new THREE.PointLight(0x7af4ff, 1.6, 13, 1.3);
+    causticLight.position.set(-2, WATER_LEVEL - 0.3, 0.5);
     scene.add(causticLight);
+
+    causticLight2 = new THREE.PointLight(0x4be0d8, 1.1, 11, 1.4);
+    causticLight2.position.set(2.5, WATER_LEVEL - 0.4, -0.5);
+    scene.add(causticLight2);
   }
 
   // =========================================================================
-  // RIVERBED & GEOLOGICAL STRATA CROSS-SECTION
+  // SHARED TERRAIN & WAVE HEIGHT FUNCTIONS
+  // =========================================================================
+  function getRiverbedY(x, z) {
+    const channelCenter = Math.sin(x * 0.35) * 0.85;
+    const distFromChannel = Math.abs(z - channelCenter);
+    const channelProfile = Math.min(0.45, distFromChannel * 0.14) - 0.12;
+    const dunes = Math.sin(x * 0.85 + z * 0.55) * 0.14 + Math.cos(x * 1.65 - z * 1.2) * 0.07;
+    const microRipple = Math.sin(x * 4.0 + Math.sin(z * 1.8)) * 0.025;
+    return BED_LEVEL + channelProfile + dunes + microRipple;
+  }
+
+  function getWaveY(x, z, t) {
+    return Math.sin(x * 1.35 - t * 2.1) * 0.036 +
+           Math.cos(z * 1.9 + t * 2.4) * 0.028 +
+           Math.sin((x - z) * 2.4 - t * 1.7) * 0.016;
+  }
+
+  function buildPerimeterRibbon(segX, segZ, width, depth, getTopY, getBottomY, material, topColor, botColor) {
+    const halfW = width / 2;
+    const halfD = depth / 2;
+    const edges = [
+      { count: segX, x0: -halfW, z0:  halfD, x1:  halfW, z1:  halfD }, // Front (+Z)
+      { count: segZ, x0:  halfW, z0:  halfD, x1:  halfW, z1: -halfD }, // Right (+X)
+      { count: segX, x0:  halfW, z0: -halfD, x1: -halfW, z1: -halfD }, // Back (-Z)
+      { count: segZ, x0: -halfW, z0: -halfD, x1: -halfW, z1:  halfD }  // Left (-X)
+    ];
+
+    const positions = [];
+    const colors = [];
+    const indices = [];
+    const topVertices = [];
+    let vertexOffset = 0;
+
+    edges.forEach(edge => {
+      for (let j = 0; j <= edge.count; j++) {
+        const u = j / edge.count;
+        const x = edge.x0 + (edge.x1 - edge.x0) * u;
+        const z = edge.z0 + (edge.z1 - edge.z0) * u;
+        const topY = getTopY(x, z);
+        const botY = getBottomY(x, z);
+
+        const topIdx = positions.length / 3;
+        positions.push(x, topY, z);
+        positions.push(x, botY, z);
+        topVertices.push({ index: topIdx, x, z });
+
+        if (topColor && botColor) {
+          colors.push(topColor.r, topColor.g, topColor.b);
+          colors.push(botColor.r, botColor.g, botColor.b);
+        }
+      }
+
+      for (let j = 0; j < edge.count; j++) {
+        const top0 = vertexOffset + j * 2;
+        const bot0 = top0 + 1;
+        const top1 = vertexOffset + (j + 1) * 2;
+        const bot1 = top1 + 1;
+        indices.push(bot0, bot1, top1, bot0, top1, top0);
+      }
+
+      vertexOffset += (edge.count + 1) * 2;
+    });
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    if (colors.length > 0) {
+      geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+    }
+    geo.setIndex(indices);
+    geo.computeVertexNormals();
+
+    const mesh = new THREE.Mesh(geo, material);
+    mesh.userData.topVertices = topVertices;
+    return mesh;
+  }
+
+  // =========================================================================
+  // RIVERBED, CAUSTIC SHIMMER & ORGANIC ROCKS / PEBBLES
   // =========================================================================
   function buildRiverBed() {
-    // 1. Riverbed terrain plane
-    const bedGeo = new THREE.PlaneGeometry(RIVER_WIDTH, RIVER_DEPTH, 48, 28);
+    // 1. Rich organic riverbed terrain plane with vertex-colored depth & shoal zones
+    const bedGeo = new THREE.PlaneGeometry(RIVER_WIDTH, RIVER_DEPTH, 64, 32);
     bedGeo.rotateX(-Math.PI / 2);
 
-    // Displace vertices to form natural riverbed contours & troughs
     const pos = bedGeo.attributes.position;
+    const bedColors = new Float32Array(pos.count * 3);
+    const siltColor = new THREE.Color(0x4b5548);  // Deep channel silt
+    const gravelColor = new THREE.Color(0x73765e); // Mid-depth gravel
+    const sandColor = new THREE.Color(0xa69473);   // Raised sandy shoals
+    const tmpCol = new THREE.Color();
+
     for (let i = 0; i < pos.count; i++) {
       const x = pos.getX(i);
       const z = pos.getZ(i);
-      // Gentle valley shape in the center
-      const valley = Math.cos((x / RIVER_WIDTH) * Math.PI) * 0.4;
-      const ripple = Math.sin(x * 1.5) * Math.cos(z * 1.8) * 0.18;
-      const gravelNoise = (Math.sin(x * 5) + Math.cos(z * 6)) * 0.05;
-      pos.setY(i, BED_LEVEL + valley + ripple + gravelNoise);
+      const y = getRiverbedY(x, z);
+      pos.setY(i, y);
+
+      const heightNorm = THREE.MathUtils.clamp((y - (BED_LEVEL - 0.3)) / 0.72, 0, 1);
+      if (heightNorm < 0.5) {
+        tmpCol.copy(siltColor).lerp(gravelColor, heightNorm * 2);
+      } else {
+        tmpCol.copy(gravelColor).lerp(sandColor, (heightNorm - 0.5) * 2);
+      }
+      bedColors[i * 3] = tmpCol.r;
+      bedColors[i * 3 + 1] = tmpCol.g;
+      bedColors[i * 3 + 2] = tmpCol.b;
     }
+    bedGeo.setAttribute('color', new THREE.BufferAttribute(bedColors, 3));
     bedGeo.computeVertexNormals();
 
-    // Procedural Riverbed Material (Sand/Pebble/Silt look)
     const bedCanvas = createProceduralGravelTexture();
     const bedTexture = new THREE.CanvasTexture(bedCanvas);
     bedTexture.wrapS = THREE.RepeatWrapping;
     bedTexture.wrapT = THREE.RepeatWrapping;
-    bedTexture.repeat.set(4, 2.5);
+    bedTexture.repeat.set(4.5, 2.5);
 
     const bedMat = new THREE.MeshStandardMaterial({
       map: bedTexture,
-      roughness: 0.85,
-      metalness: 0.1,
-      color: 0x6e786b
+      bumpMap: bedTexture,
+      bumpScale: 0.045,
+      vertexColors: true,
+      roughness: 0.82,
+      metalness: 0.06
     });
 
     riverBedMesh = new THREE.Mesh(bedGeo, bedMat);
     riverBedMesh.receiveShadow = true;
     scene.add(riverBedMesh);
 
-    // 2. Add realistic River Rocks & Boulders on riverbed
-    const rockGeo = new THREE.DodecahedronGeometry(0.35, 1);
-    const rockMat = new THREE.MeshStandardMaterial({
-      color: 0x47514a,
-      roughness: 0.9,
-      metalness: 0.05
-    });
+    // 2. Lightweight animated underwater caustic shimmer overlay hugging the riverbed
+    causticTex1 = new THREE.CanvasTexture(createCausticTexture());
+    causticTex1.wrapS = THREE.RepeatWrapping;
+    causticTex1.wrapT = THREE.RepeatWrapping;
+    causticTex1.repeat.set(3.8, 2.0);
 
-    const rockCoords = [
-      { x: -4.5, z: 0.5, s: 1.1 },
-      { x: -3.8, z: -1.2, s: 0.8 },
-      { x: -1.5, z: 1.2, s: 1.3 },
-      { x: 0.8, z: -0.8, s: 1.0 },
-      { x: 2.2, z: 1.1, s: 0.7 },
-      { x: 4.0, z: -0.5, s: 1.4 },
-      { x: -0.2, z: -1.6, s: 0.9 },
-      { x: 5.1, z: 0.8, s: 0.95 }
+    const causticOverlayMat = new THREE.MeshBasicMaterial({
+      map: causticTex1,
+      color: 0x9ef7ff,
+      transparent: true,
+      opacity: 0.22,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false
+    });
+    causticOverlayMesh = new THREE.Mesh(bedGeo, causticOverlayMat);
+    causticOverlayMesh.position.y = 0.014;
+    scene.add(causticOverlayMesh);
+
+    // 3. Compact geological substrate plinth directly beneath riverbed (no stretched side walls)
+    const plinthBottomY = BED_LEVEL - 0.52;
+    const plinthMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.92,
+      metalness: 0.04,
+      side: THREE.DoubleSide
+    });
+    const plinthSkirt = buildPerimeterRibbon(
+      64, 32, RIVER_WIDTH, RIVER_DEPTH,
+      (x, z) => getRiverbedY(x, z),
+      () => plinthBottomY,
+      plinthMat,
+      new THREE.Color(0x5b513e),
+      new THREE.Color(0x23292e)
+    );
+    plinthSkirt.receiveShadow = true;
+    scene.add(plinthSkirt);
+
+    const baseCapGeo = new THREE.PlaneGeometry(RIVER_WIDTH, RIVER_DEPTH);
+    baseCapGeo.rotateX(Math.PI / 2);
+    const baseCapMat = new THREE.MeshStandardMaterial({ color: 0x1e2429, roughness: 0.95 });
+    const baseCap = new THREE.Mesh(baseCapGeo, baseCapMat);
+    baseCap.position.y = plinthBottomY;
+    scene.add(baseCap);
+
+    // 4. Instanced submerged river pebbles (110 organic pebbles in 1 draw call)
+    const pebbleCount = 110;
+    const pebbleGeo = new THREE.IcosahedronGeometry(0.065, 1);
+    const pebbleMat = new THREE.MeshStandardMaterial({
+      roughness: 0.45,
+      metalness: 0.08
+    });
+    const pebbleInst = new THREE.InstancedMesh(pebbleGeo, pebbleMat, pebbleCount);
+    pebbleInst.receiveShadow = true;
+    const dummy = new THREE.Object3D();
+    const pebbleTones = [0x6b7280, 0x8c7a62, 0x57534e, 0x62705b, 0x9ca3af];
+    const pCol = new THREE.Color();
+
+    for (let i = 0; i < pebbleCount; i++) {
+      const px = (Math.random() - 0.5) * (RIVER_WIDTH - 0.8);
+      const pz = (Math.random() - 0.5) * (RIVER_DEPTH - 0.8);
+      const py = getRiverbedY(px, pz) + 0.01;
+      const sx = 0.65 + Math.random() * 1.1;
+      const sy = 0.35 + Math.random() * 0.35;
+      const sz = 0.65 + Math.random() * 1.0;
+
+      dummy.position.set(px, py, pz);
+      dummy.rotation.set(Math.random() * 0.4, Math.random() * Math.PI * 2, Math.random() * 0.4);
+      dummy.scale.set(sx, sy, sz);
+      dummy.updateMatrix();
+      pebbleInst.setMatrixAt(i, dummy.matrix);
+
+      pCol.setHex(pebbleTones[i % pebbleTones.length]);
+      pebbleInst.setColorAt(i, pCol);
+    }
+    pebbleInst.instanceMatrix.needsUpdate = true;
+    if (pebbleInst.instanceColor) pebbleInst.instanceColor.needsUpdate = true;
+    scene.add(pebbleInst);
+
+    // 5. Sculpted Organic River Boulders & Natural Rock Clusters
+    function createOrganicRockGeo(seed) {
+      const geo = new THREE.DodecahedronGeometry(0.36, 2);
+      const rPos = geo.attributes.position;
+      for (let i = 0; i < rPos.count; i++) {
+        const vx = rPos.getX(i);
+        const vy = rPos.getY(i);
+        const vz = rPos.getZ(i);
+        const n = 1.0 +
+          0.18 * Math.sin(vx * 6.5 + seed) * Math.cos(vz * 5.5 - seed) +
+          0.10 * Math.cos(vy * 8.0 + vx * 4.0 + seed * 1.7);
+        rPos.setXYZ(i, vx * n, vy * n, vz * n);
+      }
+      geo.computeVertexNormals();
+      return geo;
+    }
+
+    const rockGeos = [
+      createOrganicRockGeo(1.1),
+      createOrganicRockGeo(3.4),
+      createOrganicRockGeo(5.9)
     ];
 
-    rockCoords.forEach(coord => {
-      const rock = new THREE.Mesh(rockGeo, rockMat);
-      rock.scale.set(coord.s, coord.s * 0.65, coord.s * 0.85);
-      rock.position.set(coord.x, BED_LEVEL + 0.35 * coord.s, coord.z);
-      rock.rotation.set(Math.random() * 2, Math.random() * 2, Math.random() * 2);
-      rock.castShadow = true;
-      rock.receiveShadow = true;
-      scene.add(rock);
+    const stoneTex = new THREE.CanvasTexture(createWetStoneTexture());
+    stoneTex.wrapS = THREE.RepeatWrapping;
+    stoneTex.wrapT = THREE.RepeatWrapping;
+
+    const rockMats = [
+      new THREE.MeshStandardMaterial({ color: 0x56626a, map: stoneTex, bumpMap: stoneTex, bumpScale: 0.035, roughness: 0.42, metalness: 0.08 }), // Wet slate
+      new THREE.MeshStandardMaterial({ color: 0x6f6859, map: stoneTex, bumpMap: stoneTex, bumpScale: 0.035, roughness: 0.48, metalness: 0.06 }), // River sandstone
+      new THREE.MeshStandardMaterial({ color: 0x4f6152, map: stoneTex, bumpMap: stoneTex, bumpScale: 0.035, roughness: 0.45, metalness: 0.06 }), // Mossy granite
+      new THREE.MeshStandardMaterial({ color: 0x434a4d, map: stoneTex, bumpMap: stoneTex, bumpScale: 0.035, roughness: 0.40, metalness: 0.10 })  // Dark basalt
+    ];
+
+    const rockClusters = [
+      { cx: -4.8, cz:  0.6, count: 3, baseScale: 1.15 },
+      { cx: -3.6, cz: -1.4, count: 3, baseScale: 0.85 },
+      { cx: -1.6, cz:  1.3, count: 4, baseScale: 1.25 },
+      { cx:  0.7, cz: -0.9, count: 3, baseScale: 1.05 },
+      { cx:  2.4, cz:  1.2, count: 3, baseScale: 0.90 },
+      { cx:  4.2, cz: -0.6, count: 4, baseScale: 1.35 },
+      { cx:  5.3, cz:  1.0, count: 2, baseScale: 0.85 }
+    ];
+
+    rockClusters.forEach((cluster, cIdx) => {
+      for (let i = 0; i < cluster.count; i++) {
+        const isAnchor = i === 0;
+        const angle = (i / cluster.count) * Math.PI * 2 + cIdx;
+        const dist = isAnchor ? 0 : 0.38 + Math.random() * 0.35;
+        const rx = THREE.MathUtils.clamp(cluster.cx + Math.cos(angle) * dist, -RIVER_WIDTH / 2 + 0.6, RIVER_WIDTH / 2 - 0.6);
+        const rz = THREE.MathUtils.clamp(cluster.cz + Math.sin(angle) * dist, -RIVER_DEPTH / 2 + 0.6, RIVER_DEPTH / 2 - 0.6);
+        const s = isAnchor ? cluster.baseScale : cluster.baseScale * (0.42 + Math.random() * 0.35);
+
+        const geo = rockGeos[(cIdx + i) % rockGeos.length];
+        const mat = rockMats[(cIdx + i) % rockMats.length];
+        const rock = new THREE.Mesh(geo, mat);
+
+        const sy = s * (0.55 + Math.random() * 0.25);
+        rock.scale.set(s * (0.85 + Math.random() * 0.35), sy, s * (0.8 + Math.random() * 0.3));
+        rock.position.set(rx, getRiverbedY(rx, rz) + 0.14 * sy, rz);
+        rock.rotation.set((Math.random() - 0.5) * 0.4, Math.random() * Math.PI * 2, (Math.random() - 0.5) * 0.4);
+        rock.castShadow = true;
+        rock.receiveShadow = true;
+        scene.add(rock);
+      }
     });
   }
 
-  // Helper: Procedural gravel canvas texture
+  // Helper: Procedural multi-layered gravel & sand texture
   function createProceduralGravelTexture() {
     const canvas = document.createElement('canvas');
     canvas.width = 512;
     canvas.height = 512;
     const ctx = canvas.getContext('2d');
 
-    // Base river mud tone
-    ctx.fillStyle = '#4c5243';
+    ctx.fillStyle = '#5c6050';
     ctx.fillRect(0, 0, 512, 512);
 
-    // Speckles and pebble spots
-    for (let i = 0; i < 4000; i++) {
+    // Soft organic silt & sand streaks
+    for (let i = 0; i < 65; i++) {
+      const y = Math.random() * 512;
+      ctx.fillStyle = Math.random() > 0.5 ? 'rgba(135, 122, 92, 0.12)' : 'rgba(48, 56, 46, 0.14)';
+      ctx.fillRect(0, y, 512, 6 + Math.random() * 18);
+    }
+
+    // Fine sand and varied pebbles
+    for (let i = 0; i < 4800; i++) {
       const x = Math.random() * 512;
       const y = Math.random() * 512;
-      const r = Math.random() * 4 + 1;
-      const grey = Math.floor(Math.random() * 80 + 70);
-      const tone = Math.random() > 0.4 ? `rgb(${grey+10}, ${grey+15}, ${grey-5})` : `rgb(${grey-20}, ${grey-15}, ${grey-30})`;
+      const r = Math.random() * 3.5 + 0.8;
+      const base = Math.floor(Math.random() * 85 + 75);
+      const tone = Math.random() > 0.45
+        ? `rgb(${base + 18}, ${base + 14}, ${base - 8})`
+        : `rgb(${base - 20}, ${base - 14}, ${base - 24})`;
       ctx.fillStyle = tone;
       ctx.beginPath();
       ctx.arc(x, y, r, 0, Math.PI * 2);
@@ -392,22 +619,85 @@
     return canvas;
   }
 
+  // Helper: Procedural wet river-stone texture
+  function createWetStoneTexture() {
+    const canvas = document.createElement('canvas');
+    canvas.width = 256;
+    canvas.height = 256;
+    const ctx = canvas.getContext('2d');
+
+    ctx.fillStyle = '#8b8f8c';
+    ctx.fillRect(0, 0, 256, 256);
+
+    for (let i = 0; i < 1800; i++) {
+      const x = Math.random() * 256;
+      const y = Math.random() * 256;
+      const r = 1 + Math.random() * 3;
+      const v = Math.floor(95 + Math.random() * 115);
+      ctx.fillStyle = `rgba(${v}, ${v + 4}, ${v - 2}, 0.35)`;
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    return canvas;
+  }
+
+  // Helper: Procedural seamless caustic shimmer texture
+  function createCausticTexture() {
+    const canvas = document.createElement('canvas');
+    canvas.width = 256;
+    canvas.height = 256;
+    const ctx = canvas.getContext('2d');
+
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(0, 0, 256, 256);
+
+    // Draw overlapping tiled luminous rings to create organic light-web caustics
+    for (let i = 0; i < 42; i++) {
+      const cx = Math.random() * 256;
+      const cy = Math.random() * 256;
+      const rad = 18 + Math.random() * 34;
+
+      for (let ox = -256; ox <= 256; ox += 256) {
+        for (let oy = -256; oy <= 256; oy += 256) {
+          const grad = ctx.createRadialGradient(cx + ox, cy + oy, rad * 0.45, cx + ox, cy + oy, rad);
+          grad.addColorStop(0.0, 'rgba(0, 0, 0, 0)');
+          grad.addColorStop(0.72, 'rgba(130, 245, 255, 0.22)');
+          grad.addColorStop(0.88, 'rgba(220, 255, 255, 0.42)');
+          grad.addColorStop(1.0, 'rgba(0, 0, 0, 0)');
+          ctx.fillStyle = grad;
+          ctx.beginPath();
+          ctx.arc(cx + ox, cy + oy, rad, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    }
+    return canvas;
+  }
+
   // =========================================================================
-  // WATER VOLUME & ANIMATED WATER SURFACE
+  // WATER VOLUME & ANIMATED WATER SURFACE (Seamless Perimeter, Zero Stretched Sides)
   // =========================================================================
   let waterVolumeMesh;
 
   function buildWaterVolume() {
-    // 1. Dynamic Animated Water Surface (Top Plane)
+    // 1. Dynamic Animated Water Surface (Top Plane with subtle shimmer bumpMap)
     waterSurfaceGeometry = new THREE.PlaneGeometry(RIVER_WIDTH, RIVER_DEPTH, 64, 32);
     waterSurfaceGeometry.rotateX(-Math.PI / 2);
 
+    surfaceBumpTex = new THREE.CanvasTexture(createCausticTexture());
+    surfaceBumpTex.wrapS = THREE.RepeatWrapping;
+    surfaceBumpTex.wrapT = THREE.RepeatWrapping;
+    surfaceBumpTex.repeat.set(4, 2);
+
     const waterMat = new THREE.MeshStandardMaterial({
       color: new THREE.Color(currentWaterColor.r, currentWaterColor.g, currentWaterColor.b),
+      bumpMap: surfaceBumpTex,
+      bumpScale: 0.018,
       transparent: true,
-      opacity: 0.78,
-      roughness: 0.12,
-      metalness: 0.25,
+      opacity: 0.72,
+      roughness: 0.09,
+      metalness: 0.32,
       side: THREE.DoubleSide
     });
 
@@ -416,174 +706,239 @@
     waterSurfaceMesh.receiveShadow = true;
     scene.add(waterSurfaceMesh);
 
-    // 2. Submerged Water Body (Semi-transparent volume block)
-    const waterHeight = WATER_LEVEL - BED_LEVEL;
-    const volGeo = new THREE.BoxGeometry(RIVER_WIDTH, waterHeight, RIVER_DEPTH);
-    const volMat = new THREE.MeshPhysicalMaterial({
+    // 2. Seamless Water Cutaway Walls (top edge tracks wave height, bottom hugs riverbed)
+    const volMat = new THREE.MeshStandardMaterial({
       color: new THREE.Color(currentWaterColor.r, currentWaterColor.g, currentWaterColor.b),
       transparent: true,
-      opacity: 0.35,
-      roughness: 0.2,
-      transmission: 0.65,
-      ior: 1.333, // Index of refraction of fresh water
+      opacity: 0.24,
+      roughness: 0.12,
+      metalness: 0.1,
+      side: THREE.DoubleSide,
       depthWrite: false
     });
 
-    waterVolumeMesh = new THREE.Mesh(volGeo, volMat);
-    waterVolumeMesh.position.set(0, BED_LEVEL + waterHeight / 2, 0);
+    waterVolumeMesh = buildPerimeterRibbon(
+      64, 32, RIVER_WIDTH - 0.02, RIVER_DEPTH - 0.02,
+      (x, z) => WATER_LEVEL + getWaveY(x, z, 0),
+      (x, z) => getRiverbedY(x, z),
+      volMat
+    );
     scene.add(waterVolumeMesh);
   }
 
   // =========================================================================
-  // GLASS CROSS-SECTION DISPLAY FRAME & GEOLOGICAL STRATA
+  // GLASS CROSS-SECTION DISPLAY FRAME (Clean 4-Sided Cutaway, No Stretched Walls)
   // =========================================================================
   function buildGlassCrossSectionFrame() {
     const frameGroup = new THREE.Group();
+    const bottomY = BED_LEVEL - 0.52;
+    const topY = WATER_LEVEL + 0.35;
+    const totalHeight = topY - bottomY;
+    const centerY = bottomY + totalHeight / 2;
+    const glassW = RIVER_WIDTH + 0.03;
+    const glassD = RIVER_DEPTH + 0.03;
+    const halfW = glassW / 2;
+    const halfD = glassD / 2;
 
-    // Glass cutaway front and sides
-    const totalHeight = WATER_LEVEL - BED_LEVEL + 0.8;
-    const glassMat = new THREE.MeshPhysicalMaterial({
+    // Lightweight clear glass cutaway panels on all 4 sides
+    const glassMat = new THREE.MeshStandardMaterial({
       color: 0x99ddff,
       transparent: true,
-      opacity: 0.18,
-      roughness: 0.05,
-      metalness: 0.1,
-      transmission: 0.85,
-      side: THREE.DoubleSide
+      opacity: 0.08,
+      roughness: 0.08,
+      metalness: 0.25,
+      side: THREE.DoubleSide,
+      depthWrite: false
     });
 
-    // Front cutaway glass panel
-    const frontGlassGeo = new THREE.PlaneGeometry(RIVER_WIDTH, totalHeight);
-    const frontGlass = new THREE.Mesh(frontGlassGeo, glassMat);
-    frontGlass.position.set(0, BED_LEVEL + totalHeight / 2 - 0.2, RIVER_DEPTH / 2);
+    const fbGlassGeo = new THREE.PlaneGeometry(glassW, totalHeight);
+    const frontGlass = new THREE.Mesh(fbGlassGeo, glassMat);
+    frontGlass.position.set(0, centerY, halfD);
     frameGroup.add(frontGlass);
 
-    // Back cutaway glass panel
-    const backGlass = new THREE.Mesh(frontGlassGeo, glassMat);
-    backGlass.position.set(0, BED_LEVEL + totalHeight / 2 - 0.2, -RIVER_DEPTH / 2);
+    const backGlass = new THREE.Mesh(fbGlassGeo, glassMat);
+    backGlass.position.set(0, centerY, -halfD);
     frameGroup.add(backGlass);
 
-    // Left and Right Earth Cutaway Stratification Panels
-    const strataGeo = new THREE.PlaneGeometry(RIVER_DEPTH, totalHeight);
-    strataGeo.rotateY(Math.PI / 2);
+    const lrGlassGeo = new THREE.PlaneGeometry(glassD, totalHeight);
+    const leftGlass = new THREE.Mesh(lrGlassGeo, glassMat);
+    leftGlass.rotation.y = Math.PI / 2;
+    leftGlass.position.set(-halfW, centerY, 0);
+    frameGroup.add(leftGlass);
 
-    const strataCanvas = createStrataTexture();
-    const strataTex = new THREE.CanvasTexture(strataCanvas);
-    const strataMat = new THREE.MeshStandardMaterial({
-      map: strataTex,
-      roughness: 0.9,
-      side: THREE.DoubleSide
-    });
+    const rightGlass = new THREE.Mesh(lrGlassGeo, glassMat);
+    rightGlass.rotation.y = Math.PI / 2;
+    rightGlass.position.set(halfW, centerY, 0);
+    frameGroup.add(rightGlass);
 
-    const leftStrata = new THREE.Mesh(strataGeo, strataMat);
-    leftStrata.position.set(-RIVER_WIDTH / 2, BED_LEVEL + totalHeight / 2 - 0.2, 0);
-    frameGroup.add(leftStrata);
-
-    const rightStrata = new THREE.Mesh(strataGeo, strataMat);
-    rightStrata.position.set(RIVER_WIDTH / 2, BED_LEVEL + totalHeight / 2 - 0.2, 0);
-    rightStrata.rotation.y = Math.PI;
-    frameGroup.add(rightStrata);
-
-    // Sleek scientific border wireframe / frame bars
+    // Sleek scientific frame bars around perimeter
     const barMat = new THREE.MeshStandardMaterial({
       color: 0x00d2ff,
-      metalness: 0.8,
-      roughness: 0.2,
+      metalness: 0.75,
+      roughness: 0.25,
       emissive: 0x004466,
       emissiveIntensity: 0.35
     });
 
-    const barGeoH = new THREE.CylinderGeometry(0.04, 0.04, RIVER_WIDTH, 8);
-    barGeoH.rotateZ(Math.PI / 2);
+    const barGeoX = new THREE.CylinderGeometry(0.025, 0.025, glassW, 8);
+    barGeoX.rotateZ(Math.PI / 2);
+    const barGeoZ = new THREE.CylinderGeometry(0.025, 0.025, glassD, 8);
+    barGeoZ.rotateX(Math.PI / 2);
+    const cornerGeoY = new THREE.CylinderGeometry(0.025, 0.025, totalHeight, 8);
 
-    // Top front rim
-    const topBar = new THREE.Mesh(barGeoH, barMat);
-    topBar.position.set(0, WATER_LEVEL, RIVER_DEPTH / 2);
-    frameGroup.add(topBar);
+    // Bottom plinth rim & top glass rim
+    [bottomY, topY].forEach(y => {
+      const fBar = new THREE.Mesh(barGeoX, barMat);
+      fBar.position.set(0, y, halfD);
+      frameGroup.add(fBar);
 
-    // Bottom front rim
-    const botBar = new THREE.Mesh(barGeoH, barMat);
-    botBar.position.set(0, BED_LEVEL - 0.1, RIVER_DEPTH / 2);
-    frameGroup.add(botBar);
+      const bBar = new THREE.Mesh(barGeoX, barMat);
+      bBar.position.set(0, y, -halfD);
+      frameGroup.add(bBar);
+
+      const lBar = new THREE.Mesh(barGeoZ, barMat);
+      lBar.position.set(-halfW, y, 0);
+      frameGroup.add(lBar);
+
+      const rBar = new THREE.Mesh(barGeoZ, barMat);
+      rBar.position.set(halfW, y, 0);
+      frameGroup.add(rBar);
+    });
+
+    // 4 subtle vertical corner posts
+    [
+      [-halfW,  halfD],
+      [ halfW,  halfD],
+      [-halfW, -halfD],
+      [ halfW, -halfD]
+    ].forEach(([cx, cz]) => {
+      const post = new THREE.Mesh(cornerGeoY, barMat);
+      post.position.set(cx, centerY, cz);
+      frameGroup.add(post);
+    });
 
     scene.add(frameGroup);
   }
 
-  function createStrataTexture() {
-    const canvas = document.createElement('canvas');
-    canvas.width = 256;
-    canvas.height = 512;
-    const ctx = canvas.getContext('2d');
+  // =========================================================================
+  // AQUATIC FLORA (Organic Multi-Species Submerged Macrophytes)
+  // =========================================================================
+  function createOrganicLeafGeo(width, segments, curveZ, twist) {
+    const geo = new THREE.PlaneGeometry(width, 1.0, 2, segments);
+    geo.translate(0, 0.5, 0); // Base at y = 0, tip at y = 1.0
 
-    // Geological layers: Topsoil, Silt, Sand/Gravel, Bedrock
-    ctx.fillStyle = '#22381f'; // Top grass/humus
-    ctx.fillRect(0, 0, 256, 80);
+    const pos = geo.attributes.position;
+    const colors = new Float32Array(pos.count * 3);
+    const rootCol = new THREE.Color(0x3a5a38);
+    const tipCol = new THREE.Color(0xffffff);
+    const tmpCol = new THREE.Color();
 
-    ctx.fillStyle = '#4b382a'; // Clay silt layer
-    ctx.fillRect(0, 80, 256, 140);
+    for (let i = 0; i < pos.count; i++) {
+      const lx = pos.getX(i);
+      const ly = pos.getY(i); // 0 .. 1
 
-    ctx.fillStyle = '#6e5e49'; // Sandy gravel aquifer
-    ctx.fillRect(0, 220, 256, 150);
+      // Organic leaf taper: widens slightly above base, tapers smoothly to pointed tip
+      const taper = Math.sin(Math.pow(ly, 0.65) * Math.PI);
+      const taperedX = lx * (0.28 + 0.95 * taper);
 
-    ctx.fillStyle = '#31373e'; // Dense bedrock
-    ctx.fillRect(0, 370, 256, 142);
+      // Natural arching curve and subtle twist
+      const bendZ = Math.pow(ly, 1.7) * curveZ;
+      const angle = ly * twist;
+      const rotX = taperedX * Math.cos(angle);
+      const rotZ = bendZ + taperedX * Math.sin(angle);
 
-    // Add noise lines
-    ctx.strokeStyle = 'rgba(0,0,0,0.25)';
-    ctx.lineWidth = 2;
-    for (let i = 0; i < 40; i++) {
-      const y = Math.random() * 512;
-      ctx.beginPath();
-      ctx.moveTo(0, y);
-      ctx.lineTo(256, y + (Math.random() - 0.5) * 20);
-      ctx.stroke();
+      pos.setXYZ(i, rotX, ly, rotZ);
+
+      tmpCol.copy(rootCol).lerp(tipCol, Math.pow(ly, 0.7));
+      colors[i * 3] = tmpCol.r;
+      colors[i * 3 + 1] = tmpCol.g;
+      colors[i * 3 + 2] = tmpCol.b;
     }
-    return canvas;
+
+    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    geo.computeVertexNormals();
+    return geo;
   }
 
-  // =========================================================================
-  // AQUATIC FLORA (Submerged River Plants / Macrophytes)
-  // =========================================================================
   function buildAquaticFlora() {
-    const plantMat = new THREE.MeshStandardMaterial({
-      color: 0x22c55e,
-      roughness: 0.5,
-      metalness: 0.1,
-      side: THREE.DoubleSide
+    // 3 distinct organic leaf geometries shared across all clusters
+    const ribbonBladeGeo = createOrganicLeafGeo(0.11, 7, 0.14, 0.55); // Tall swaying Vallisneria
+    const broadLeafGeo = createOrganicLeafGeo(0.19, 7, 0.22, 0.30);   // Pondweed broad leaf
+    const narrowReedGeo = createOrganicLeafGeo(0.065, 6, 0.09, 0.70); // Slender river grass
+    const leafGeos = [ribbonBladeGeo, broadLeafGeo, narrowReedGeo];
+
+    // 4 shared natural plant materials with healthy/stressed/wilted color states
+    const plantToneSpecs = [
+      { healthy: 0x34d399, stressed: 0x84cc16, wilted: 0x6b5e35 },
+      { healthy: 0x22c55e, stressed: 0x65a30d, wilted: 0x574c28 },
+      { healthy: 0x10b981, stressed: 0x4d7c0f, wilted: 0x4a4526 },
+      { healthy: 0x4ade80, stressed: 0xa3e635, wilted: 0x71643a }
+    ];
+
+    plantMaterials = plantToneSpecs.map(spec => {
+      const mat = new THREE.MeshStandardMaterial({
+        color: spec.healthy,
+        vertexColors: true,
+        roughness: 0.55,
+        metalness: 0.05,
+        side: THREE.DoubleSide
+      });
+      mat.userData = { ...spec };
+      return mat;
     });
 
     const plantClusters = [
-      { x: -5.0, z: -0.8, count: 7, height: 1.8 },
-      { x: -4.2, z: 0.9, count: 6, height: 1.5 },
-      { x: -2.2, z: -1.0, count: 5, height: 1.4 },
-      { x: 1.8, z: 0.8, count: 8, height: 1.9 },
-      { x: 3.2, z: -1.2, count: 6, height: 1.6 },
-      { x: 4.8, z: 0.4, count: 7, height: 1.7 }
+      { x: -5.4, z: -0.9, count: 8, height: 1.85, spread: 0.65 },
+      { x: -4.1, z:  1.1, count: 7, height: 1.50, spread: 0.60 },
+      { x: -2.4, z: -1.3, count: 6, height: 1.35, spread: 0.55 },
+      { x: -0.9, z:  1.6, count: 6, height: 1.15, spread: 0.50 },
+      { x:  0.9, z: -1.4, count: 7, height: 1.45, spread: 0.60 },
+      { x:  1.9, z:  0.9, count: 9, height: 1.95, spread: 0.70 },
+      { x:  3.3, z: -1.3, count: 7, height: 1.65, spread: 0.60 },
+      { x:  4.9, z:  0.5, count: 8, height: 1.75, spread: 0.65 },
+      { x:  5.5, z: -1.1, count: 5, height: 1.25, spread: 0.45 }
     ];
 
-    plantClusters.forEach(cluster => {
+    plantClusters.forEach((cluster, cIdx) => {
       for (let i = 0; i < cluster.count; i++) {
-        const bladeGeo = new THREE.ConeGeometry(0.08, cluster.height, 4);
-        bladeGeo.translate(0, cluster.height / 2, 0);
+        const px = THREE.MathUtils.clamp(cluster.x + (Math.random() - 0.5) * cluster.spread, -RIVER_WIDTH / 2 + 0.4, RIVER_WIDTH / 2 - 0.4);
+        const pz = THREE.MathUtils.clamp(cluster.z + (Math.random() - 0.5) * cluster.spread, -RIVER_DEPTH / 2 + 0.4, RIVER_DEPTH / 2 - 0.4);
+        const py = getRiverbedY(px, pz) - 0.02;
 
-        const blade = new THREE.Mesh(bladeGeo, plantMat.clone());
-        const offsetX = (Math.random() - 0.5) * 0.7;
-        const offsetZ = (Math.random() - 0.5) * 0.7;
-        blade.position.set(cluster.x + offsetX, BED_LEVEL + 0.1, cluster.z + offsetZ);
-        blade.rotation.y = Math.random() * Math.PI;
-        blade.rotation.z = (Math.random() - 0.5) * 0.15;
+        const geo = leafGeos[(cIdx + i) % leafGeos.length];
+        const mat = plantMaterials[(cIdx + i) % plantMaterials.length];
+        const blade = new THREE.Mesh(geo, mat);
 
-        // Custom sway data
+        const hScale = cluster.height * (0.65 + Math.random() * 0.55);
+        const wScale = 0.8 + Math.random() * 0.45;
+        blade.scale.set(wScale, hScale, wScale);
+        blade.position.set(px, py, pz);
+        blade.rotation.y = Math.random() * Math.PI * 2;
+        blade.rotation.z = -0.06 - Math.random() * 0.14; // Gentle downstream lean
+        blade.rotation.x = (Math.random() - 0.5) * 0.16;
+
         blade.userData = {
           baseRotZ: blade.rotation.z,
           baseRotX: blade.rotation.x,
           phase: Math.random() * Math.PI * 2,
-          speed: 1.2 + Math.random() * 0.8,
-          originalColor: new THREE.Color(0x22c55e)
+          speed: 1.1 + Math.random() * 0.8
         };
 
         aquaticPlants.push(blade);
         scene.add(blade);
+      }
+    });
+  }
+
+  function updatePlantHealthColors(ecosystemScore) {
+    plantMaterials.forEach(mat => {
+      const { healthy, stressed, wilted } = mat.userData;
+      if (ecosystemScore < 40) {
+        mat.color.setHex(wilted);
+      } else if (ecosystemScore < 70) {
+        mat.color.setHex(stressed);
+      } else {
+        mat.color.setHex(healthy);
       }
     });
   }
@@ -816,18 +1171,20 @@
   }
 
   // =========================================================================
-  // OXYGEN BUBBLE PARTICLE SYSTEM
+  // OXYGEN BUBBLE PARTICLE SYSTEM (Buoyant Rise & Pooled Surface Pop)
   // =========================================================================
   function buildBubbleSystem() {
-    const BUBBLE_COUNT = 75;
-    const bubbleGeo = new THREE.SphereGeometry(0.045, 8, 8);
-    const bubbleMat = new THREE.MeshPhysicalMaterial({
-      color: 0xffffff,
+    const BUBBLE_COUNT = 46;
+    const bubbleGeo = new THREE.SphereGeometry(0.038, 10, 8);
+    const bubbleMat = new THREE.MeshStandardMaterial({
+      color: 0xe0f7ff,
       transparent: true,
-      opacity: 0.8,
-      roughness: 0.05,
-      metalness: 0.1,
-      transmission: 0.9
+      opacity: 0.56,
+      roughness: 0.06,
+      metalness: 0.25,
+      emissive: 0x38bdf8,
+      emissiveIntensity: 0.18,
+      depthWrite: false
     });
 
     for (let i = 0; i < BUBBLE_COUNT; i++) {
@@ -836,25 +1193,75 @@
       bubbleParticleGroup.push(bubble);
       scene.add(bubble);
     }
+
+    // Pre-allocated pool of surface pop meniscus ripples (zero runtime allocations)
+    const POP_POOL_SIZE = 14;
+    const popRingGeo = new THREE.RingGeometry(0.03, 0.052, 18);
+    popRingGeo.rotateX(-Math.PI / 2);
+
+    for (let i = 0; i < POP_POOL_SIZE; i++) {
+      const popMat = new THREE.MeshBasicMaterial({
+        color: 0xcffafe,
+        transparent: true,
+        opacity: 0,
+        side: THREE.DoubleSide,
+        depthWrite: false
+      });
+      const ripple = new THREE.Mesh(popRingGeo, popMat);
+      ripple.visible = false;
+      ripple.userData = { active: false, progress: 0, baseScale: 1 };
+      bubblePopPool.push(ripple);
+      scene.add(ripple);
+    }
+  }
+
+  function spawnBubblePopRipple(x, y, z, bubbleScale) {
+    let target = null;
+    for (let i = 0; i < bubblePopPool.length; i++) {
+      if (!bubblePopPool[i].userData.active) {
+        target = bubblePopPool[i];
+        break;
+      }
+    }
+    // Reuse oldest active ripple if pool is saturated
+    if (!target && bubblePopPool.length > 0) {
+      target = bubblePopPool[0];
+    }
+    if (!target) return;
+
+    target.position.set(x, y, z);
+    target.userData.active = true;
+    target.userData.progress = 0;
+    target.userData.baseScale = 0.65 + bubbleScale * 0.65;
+    target.scale.set(target.userData.baseScale, target.userData.baseScale, 1);
+    target.material.opacity = 0.55;
+    target.visible = true;
   }
 
   function resetBubble(bubble, initial = false) {
-    // Spawn near plants or riverbed
-    const randomPlant = aquaticPlants[Math.floor(Math.random() * aquaticPlants.length)];
-    const px = randomPlant ? randomPlant.position.x + (Math.random() - 0.5) * 0.4 : (Math.random() - 0.5) * 10;
-    const pz = randomPlant ? randomPlant.position.z + (Math.random() - 0.5) * 0.4 : (Math.random() - 0.5) * 4;
+    // Spawn predominantly near aquatic plants, or occasionally from riverbed gravel
+    const usePlant = aquaticPlants.length > 0 && Math.random() < 0.82;
+    const randomPlant = usePlant ? aquaticPlants[Math.floor(Math.random() * aquaticPlants.length)] : null;
+    const px = randomPlant ? randomPlant.position.x + (Math.random() - 0.5) * 0.45 : (Math.random() - 0.5) * (RIVER_WIDTH - 2.0);
+    const pz = randomPlant ? randomPlant.position.z + (Math.random() - 0.5) * 0.45 : (Math.random() - 0.5) * (RIVER_DEPTH - 1.4);
+    const floorY = getRiverbedY(px, pz) + 0.08;
 
     bubble.position.x = px;
     bubble.position.z = pz;
-    bubble.position.y = initial ? (BED_LEVEL + Math.random() * (WATER_LEVEL - BED_LEVEL)) : BED_LEVEL + 0.1;
+    bubble.position.y = initial ? (floorY + Math.random() * (WATER_LEVEL - floorY - 0.1)) : floorY;
 
-    const scale = 0.5 + Math.random() * 0.9;
-    bubble.scale.set(scale, scale, scale);
+    const sizeScale = 0.42 + Math.random() * 0.85;
+    bubble.scale.set(sizeScale, sizeScale * 0.94, sizeScale);
 
+    // Larger bubbles rise slightly faster via natural buoyancy (units/sec)
     bubble.userData = {
-      riseSpeed: 0.015 + Math.random() * 0.02,
-      wobbleSpeed: 2.0 + Math.random() * 3.0,
-      wobbleOffset: Math.random() * Math.PI * 2
+      baseScale: sizeScale,
+      riseSpeed: 0.26 + sizeScale * 0.30,
+      wobbleSpeed: 1.5 + Math.random() * 1.8,
+      wobbleOffset: Math.random() * Math.PI * 2,
+      driftX: 0.05 + Math.random() * 0.08,
+      isPopping: false,
+      popTimer: 0
     };
   }
 
@@ -1222,9 +1629,7 @@
     targetWaterColor = { ...WATER_COLORS.pristine };
 
     // Reset plant colors
-    aquaticPlants.forEach(plant => {
-      plant.material.color.setHex(0x22c55e);
-    });
+    updatePlantHealthColors(state.ecosystem);
 
     // Reset fish visibility
     fishSchool.forEach(fish => {
@@ -1316,15 +1721,7 @@
     }
 
     // Wilt / darken plants if ecosystem is critical
-    aquaticPlants.forEach(plant => {
-      if (state.ecosystem < 40) {
-        plant.material.color.setHex(0x55502c); // Wilted brown
-      } else if (state.ecosystem < 70) {
-        plant.material.color.setHex(0x65a30d); // Stressed olive
-      } else {
-        plant.material.color.setHex(0x22c55e); // Lush green
-      }
-    });
+    updatePlantHealthColors(state.ecosystem);
 
     // Fish behavior: flee or hide when water is toxic/anoxic
     fishSchool.forEach(fish => {
@@ -1681,20 +2078,50 @@
     // 1. Controls update
     controls.update();
 
-    // 2. Animate Water Surface Ripples (Sine/Cosine displacement)
+    // 2. Animate Water Surface Ripples & Seamless Water Perimeter Skirt
     if (waterSurfaceGeometry) {
       const pos = waterSurfaceGeometry.attributes.position;
-      const waveSpeed = 2.2;
       for (let i = 0; i < pos.count; i++) {
         const u = pos.getX(i);
         const v = pos.getZ(i);
-        const wave = Math.sin(u * 1.5 + elapsedTime * waveSpeed) * 0.04 +
-                     Math.cos(v * 2.0 + elapsedTime * (waveSpeed * 1.2)) * 0.035 +
-                     Math.sin((u + v) * 2.5 + elapsedTime * 1.8) * 0.02;
-        pos.setY(i, wave);
+        pos.setY(i, getWaveY(u, v, elapsedTime));
       }
       waterSurfaceGeometry.computeVertexNormals();
       waterSurfaceGeometry.attributes.position.needsUpdate = true;
+    }
+
+    if (waterVolumeMesh && waterVolumeMesh.userData.topVertices) {
+      const sidePos = waterVolumeMesh.geometry.attributes.position;
+      const topVerts = waterVolumeMesh.userData.topVertices;
+      for (let i = 0; i < topVerts.length; i++) {
+        const tv = topVerts[i];
+        sidePos.setY(tv.index, WATER_LEVEL + getWaveY(tv.x, tv.z, elapsedTime));
+      }
+      sidePos.needsUpdate = true;
+    }
+
+    // Subtle surface & underwater caustic shimmer (scales smoothly with water clarity)
+    const clarityFactor = Math.max(0.08, state.clarity / 100);
+    if (surfaceBumpTex) {
+      surfaceBumpTex.offset.x = (elapsedTime * 0.035) % 1;
+      surfaceBumpTex.offset.y = Math.sin(elapsedTime * 0.4) * 0.04;
+    }
+    if (causticTex1) {
+      causticTex1.offset.x = (elapsedTime * 0.028) % 1;
+      causticTex1.offset.y = (Math.sin(elapsedTime * 0.35) * 0.06 + elapsedTime * 0.012) % 1;
+    }
+    if (causticOverlayMesh) {
+      causticOverlayMesh.material.opacity = 0.24 * clarityFactor * (0.9 + 0.1 * Math.sin(elapsedTime * 2.2));
+    }
+    if (causticLight) {
+      causticLight.position.x = Math.sin(elapsedTime * 0.55) * 3.2;
+      causticLight.position.z = Math.cos(elapsedTime * 0.45) * 1.4;
+      causticLight.intensity = (1.3 + 0.3 * Math.sin(elapsedTime * 2.6)) * clarityFactor;
+    }
+    if (causticLight2) {
+      causticLight2.position.x = Math.cos(elapsedTime * 0.48) * 3.6;
+      causticLight2.position.z = Math.sin(elapsedTime * 0.62) * 1.3;
+      causticLight2.intensity = (0.95 + 0.25 * Math.cos(elapsedTime * 2.1)) * clarityFactor;
     }
 
     // 3. Smooth Water Color Lerp
@@ -1709,13 +2136,15 @@
       underwaterAmbience.color.setRGB(currentWaterColor.r * 1.5, currentWaterColor.g * 1.5, currentWaterColor.b * 1.8);
     }
 
-    // 4. Animate Aquatic Plant Sway
-    aquaticPlants.forEach(plant => {
+    // 4. Animate Aquatic Plant Sway (travelling downstream current wave)
+    for (let i = 0; i < aquaticPlants.length; i++) {
+      const plant = aquaticPlants[i];
       const pData = plant.userData;
-      const sway = Math.sin(elapsedTime * pData.speed + pData.phase) * 0.12;
+      const currentWave = Math.sin(elapsedTime * pData.speed + pData.phase - plant.position.x * 0.35);
+      const sway = currentWave * 0.14;
       plant.rotation.z = pData.baseRotZ + sway;
-      plant.rotation.x = pData.baseRotX + sway * 0.5;
-    });
+      plant.rotation.x = pData.baseRotX + Math.cos(elapsedTime * (pData.speed * 0.8) + pData.phase) * 0.06;
+    }
 
     // 5. Animate Fish Swimming (3D roaming, banking, articulated tail & pectoral fins)
     const fishBoundX = RIVER_WIDTH / 2 - 1.1;
@@ -1784,31 +2213,83 @@
       fData.pectoralRight.rotation.y = -0.42 - pecFlutter;
     }
 
-    // 6. Animate Oxygen Bubbles
+    // 6. Animate Oxygen Bubbles & Slick Surface Pop Ripples
     // Bubble activity depends on ecosystem health & oil blockade
     let bubbleRate = state.ecosystem / 100;
     if (activeOilSlicks.length > 0) bubbleRate *= 0.3; // Choked by oil
-    const activeBubbleLimit = Math.max(5, Math.floor(bubbleParticleGroup.length * bubbleRate));
+    const activeBubbleLimit = Math.max(4, Math.floor(bubbleParticleGroup.length * bubbleRate));
 
-    bubbleParticleGroup.forEach((bubble, idx) => {
+    for (let idx = 0; idx < bubbleParticleGroup.length; idx++) {
+      const bubble = bubbleParticleGroup[idx];
       if (idx > activeBubbleLimit) {
         bubble.visible = false;
-        return;
+        continue;
       }
       bubble.visible = true;
 
       const bData = bubble.userData;
-      bubble.position.y += bData.riseSpeed;
-      bubble.position.x += Math.sin(elapsedTime * bData.wobbleSpeed + bData.wobbleOffset) * 0.006;
+      const surfaceY = WATER_LEVEL + getWaveY(bubble.position.x, bubble.position.z, elapsedTime);
 
-      // Burst at water surface
-      if (bubble.position.y >= WATER_LEVEL) {
-        if (Math.random() < 0.15) {
-          audioSynth.playBubble();
+      if (!bData.isPopping) {
+        // Gentle buoyant rise, helical wobble, and downstream drift
+        bubble.position.y += bData.riseSpeed * delta;
+        bubble.position.x += (Math.sin(elapsedTime * bData.wobbleSpeed + bData.wobbleOffset) * 0.08 + bData.driftX) * delta;
+        bubble.position.z += Math.cos(elapsedTime * bData.wobbleSpeed * 0.85 + bData.wobbleOffset) * 0.07 * delta;
+
+        if (bubble.position.x > RIVER_WIDTH / 2 - 0.3) {
+          bubble.position.x = -RIVER_WIDTH / 2 + 0.4;
         }
-        resetBubble(bubble);
+
+        // Subtle hydrostatic expansion as bubble nears surface
+        const depthFrac = THREE.MathUtils.clamp((bubble.position.y - BED_LEVEL) / (WATER_LEVEL - BED_LEVEL), 0, 1);
+        const s = bData.baseScale * (0.88 + depthFrac * 0.26);
+        bubble.scale.set(s, s * 0.94, s);
+
+        // Trigger slick surface pop when reaching the live wave surface
+        if (bubble.position.y >= surfaceY - 0.01) {
+          bubble.position.y = surfaceY;
+          bData.isPopping = true;
+          bData.popTimer = 0;
+          spawnBubblePopRipple(bubble.position.x, surfaceY + 0.008, bubble.position.z, bData.baseScale);
+
+          if (bData.baseScale > 0.72 && elapsedTime - lastBubbleSoundTime > 0.35 && Math.random() < 0.35) {
+            lastBubbleSoundTime = elapsedTime;
+            audioSynth.playBubble();
+          }
+        }
+      } else {
+        // Brief meniscus snap-open pop animation before respawning at bed
+        bData.popTimer += delta;
+        const p = Math.min(1, bData.popTimer / 0.11);
+        bubble.position.y = surfaceY;
+        const bs = bData.baseScale * 1.14;
+        bubble.scale.set(bs * (1 + p * 0.65), bs * Math.max(0.05, 1 - p * 0.92), bs * (1 + p * 0.65));
+
+        if (p >= 1) {
+          resetBubble(bubble);
+        }
       }
-    });
+    }
+
+    // Update pooled bubble surface pop ripples
+    for (let rIdx = 0; rIdx < bubblePopPool.length; rIdx++) {
+      const ripple = bubblePopPool[rIdx];
+      const rData = ripple.userData;
+      if (!rData.active) continue;
+
+      rData.progress += delta * 2.4;
+      if (rData.progress >= 1) {
+        rData.active = false;
+        ripple.visible = false;
+        continue;
+      }
+
+      const ease = 1 - Math.pow(1 - rData.progress, 2.5);
+      const rScale = rData.baseScale * (0.7 + ease * 2.4);
+      ripple.scale.set(rScale, rScale, 1);
+      ripple.material.opacity = 0.55 * (1 - rData.progress);
+      ripple.position.y = WATER_LEVEL + getWaveY(ripple.position.x, ripple.position.z, elapsedTime) + 0.008;
+    }
 
     // 7. Update Falling & Floating Items
     for (let i = activeFloatingItems.length - 1; i >= 0; i--) {

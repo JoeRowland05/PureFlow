@@ -592,45 +592,223 @@
   // RIVER FISH (Indicator Species for UN SDG 6.3 Health)
   // =========================================================================
   function buildFishSchool() {
-    const fishGeo = new THREE.ConeGeometry(0.09, 0.42, 6);
-    fishGeo.rotateZ(Math.PI / 2);
+    // Shared streamlined fusiform body geometry (Lathe rotated to face +X)
+    const bodyProfile = [
+      new THREE.Vector2(0.001, -0.22),
+      new THREE.Vector2(0.017, -0.19),
+      new THREE.Vector2(0.032, -0.14),
+      new THREE.Vector2(0.052, -0.07),
+      new THREE.Vector2(0.070,  0.00),
+      new THREE.Vector2(0.078,  0.06),
+      new THREE.Vector2(0.070,  0.12),
+      new THREE.Vector2(0.048,  0.17),
+      new THREE.Vector2(0.022,  0.205),
+      new THREE.Vector2(0.000,  0.215)
+    ];
+    const bodyGeo = new THREE.LatheGeometry(bodyProfile, 16);
+    bodyGeo.rotateZ(-Math.PI / 2); // +Y snout becomes +X forward
+    bodyGeo.scale(1.0, 1.08, 0.50); // Lateral compression for natural trout/dace profile
+    bodyGeo.computeVertexNormals();
 
-    const fishMat = new THREE.MeshStandardMaterial({
-      color: 0x38bdf8,
-      metalness: 0.4,
-      roughness: 0.3
+    // Bake natural counter-shading (dark dorsal back -> silver flank -> pale belly)
+    const posAttr = bodyGeo.attributes.position;
+    const colors = new Float32Array(posAttr.count * 3);
+    const dorsalCol = new THREE.Color(0x1d4f6e);
+    const flankCol = new THREE.Color(0x93c5fd);
+    const bellyCol = new THREE.Color(0xf1f5f9);
+    const tmpCol = new THREE.Color();
+
+    for (let i = 0; i < posAttr.count; i++) {
+      const py = posAttr.getY(i);
+      const t = THREE.MathUtils.clamp((py + 0.08) / 0.16, 0, 1); // 0 = belly, 1 = dorsal ridge
+      if (t < 0.52) {
+        tmpCol.copy(bellyCol).lerp(flankCol, t / 0.52);
+      } else {
+        tmpCol.copy(flankCol).lerp(dorsalCol, (t - 0.52) / 0.48);
+      }
+      colors[i * 3] = tmpCol.r;
+      colors[i * 3 + 1] = tmpCol.g;
+      colors[i * 3 + 2] = tmpCol.b;
+    }
+    bodyGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+
+    // Shared Forked Caudal (Tail) Fin Geometry
+    const tailShape = new THREE.Shape();
+    tailShape.moveTo(0, 0.016);
+    tailShape.quadraticCurveTo(-0.07, 0.065, -0.155, 0.105);
+    tailShape.quadraticCurveTo(-0.105, 0.035, -0.085, 0.0);
+    tailShape.quadraticCurveTo(-0.105, -0.035, -0.155, -0.105);
+    tailShape.quadraticCurveTo(-0.07, -0.065, 0, -0.016);
+    tailShape.closePath();
+    const tailGeo = new THREE.ShapeGeometry(tailShape);
+
+    // Shared Dorsal (Top Body) Fin Geometry
+    const dorsalShape = new THREE.Shape();
+    dorsalShape.moveTo(0.04, 0);
+    dorsalShape.quadraticCurveTo(-0.01, 0.095, -0.075, 0.082);
+    dorsalShape.quadraticCurveTo(-0.055, 0.04, -0.075, -0.01);
+    dorsalShape.closePath();
+    const dorsalGeo = new THREE.ShapeGeometry(dorsalShape);
+
+    // Shared Pectoral (Side Body) Fin Geometry
+    const pectoralShape = new THREE.Shape();
+    pectoralShape.moveTo(0, 0);
+    pectoralShape.quadraticCurveTo(-0.045, 0.02, -0.095, -0.015);
+    pectoralShape.quadraticCurveTo(-0.06, -0.045, -0.015, -0.025);
+    pectoralShape.closePath();
+    const pectoralGeo = new THREE.ShapeGeometry(pectoralShape);
+
+    // Shared Anal (Underside Rear) Fin Geometry
+    const analShape = new THREE.Shape();
+    analShape.moveTo(0.025, 0);
+    analShape.quadraticCurveTo(-0.01, -0.05, -0.055, -0.042);
+    analShape.quadraticCurveTo(-0.035, -0.015, -0.045, 0.005);
+    analShape.closePath();
+    const analGeo = new THREE.ShapeGeometry(analShape);
+
+    // Shared Eye Geometries & Materials
+    const scleraGeo = new THREE.SphereGeometry(0.015, 10, 10);
+    scleraGeo.scale(1.0, 1.0, 0.65);
+    const pupilGeo = new THREE.SphereGeometry(0.009, 8, 8);
+    const scleraMat = new THREE.MeshStandardMaterial({
+      color: 0xf8fafc,
+      roughness: 0.2,
+      metalness: 0.15
+    });
+    const pupilMat = new THREE.MeshStandardMaterial({
+      color: 0x090d16,
+      roughness: 0.08,
+      metalness: 0.2
     });
 
-    const FISH_COUNT = 6;
-    for (let i = 0; i < FISH_COUNT; i++) {
-      const fish = new THREE.Mesh(fishGeo, fishMat.clone());
-      fish.position.set(
-        (Math.random() - 0.5) * 8,
-        BED_LEVEL + 0.8 + Math.random() * 1.5,
-        (Math.random() - 0.5) * 3
-      );
+    // Species / Tonal Palette (reused across school for performance)
+    const speciesPalettes = [
+      {
+        bodyMat: new THREE.MeshStandardMaterial({
+          color: 0xe0f2fe,
+          vertexColors: true,
+          metalness: 0.35,
+          roughness: 0.28
+        }),
+        finMat: new THREE.MeshStandardMaterial({
+          color: 0x7dd3fc,
+          transparent: true,
+          opacity: 0.78,
+          roughness: 0.35,
+          side: THREE.DoubleSide
+        })
+      },
+      {
+        bodyMat: new THREE.MeshStandardMaterial({
+          color: 0xd9f99d,
+          vertexColors: true,
+          metalness: 0.30,
+          roughness: 0.30
+        }),
+        finMat: new THREE.MeshStandardMaterial({
+          color: 0xa3e635,
+          transparent: true,
+          opacity: 0.75,
+          roughness: 0.35,
+          side: THREE.DoubleSide
+        })
+      },
+      {
+        bodyMat: new THREE.MeshStandardMaterial({
+          color: 0xfde68a,
+          vertexColors: true,
+          metalness: 0.35,
+          roughness: 0.28
+        }),
+        finMat: new THREE.MeshStandardMaterial({
+          color: 0xfbbf24,
+          transparent: true,
+          opacity: 0.75,
+          roughness: 0.35,
+          side: THREE.DoubleSide
+        })
+      }
+    ];
 
-      // Tail fin
-      const finGeo = new THREE.BufferGeometry();
-      const vertices = new Float32Array([
-        -0.21, 0, 0,
-        -0.34, 0.12, 0,
-        -0.34, -0.12, 0
-      ]);
-      finGeo.setAttribute('position', new THREE.BufferAttribute(vertices, 3));
-      const fin = new THREE.Mesh(finGeo, fishMat);
-      fish.add(fin);
+    const FISH_COUNT = 8;
+    for (let i = 0; i < FISH_COUNT; i++) {
+      const palette = speciesPalettes[i % speciesPalettes.length];
+      const fish = new THREE.Group();
+      fish.rotation.order = 'YZX'; // Yaw -> Pitch -> Roll
+
+      // Main body mesh (pivots slightly for swimming S-curve)
+      const bodyMesh = new THREE.Mesh(bodyGeo, palette.bodyMat);
+      bodyMesh.castShadow = true;
+      fish.add(bodyMesh);
+
+      // Dorsal fin on top of body
+      const dorsalFin = new THREE.Mesh(dorsalGeo, palette.finMat);
+      dorsalFin.position.set(0.0, 0.064, 0);
+      bodyMesh.add(dorsalFin);
+
+      // Anal fin on underside rear
+      const analFin = new THREE.Mesh(analGeo, palette.finMat);
+      analFin.position.set(-0.095, -0.048, 0);
+      bodyMesh.add(analFin);
+
+      // Pectoral fins (left & right body flanks)
+      const pectoralLeft = new THREE.Mesh(pectoralGeo, palette.finMat);
+      pectoralLeft.position.set(0.055, -0.028, 0.032);
+      pectoralLeft.rotation.set(-0.18, 0.42, 0);
+      bodyMesh.add(pectoralLeft);
+
+      const pectoralRight = new THREE.Mesh(pectoralGeo, palette.finMat);
+      pectoralRight.position.set(0.055, -0.028, -0.032);
+      pectoralRight.rotation.set(0.18, -0.42, 0);
+      bodyMesh.add(pectoralRight);
+
+      // Left & Right Eyes (sclera + dark pupil)
+      const eyeLeft = new THREE.Mesh(scleraGeo, scleraMat);
+      eyeLeft.position.set(0.142, 0.020, 0.024);
+      const pupilLeft = new THREE.Mesh(pupilGeo, pupilMat);
+      pupilLeft.position.set(0.002, 0, 0.005);
+      eyeLeft.add(pupilLeft);
+      bodyMesh.add(eyeLeft);
+
+      const eyeRight = new THREE.Mesh(scleraGeo, scleraMat);
+      eyeRight.position.set(0.142, 0.020, -0.024);
+      const pupilRight = new THREE.Mesh(pupilGeo, pupilMat);
+      pupilRight.position.set(0.002, 0, -0.005);
+      eyeRight.add(pupilRight);
+      bodyMesh.add(eyeRight);
+
+      // Articulated Caudal (Tail) Fin Pivot at tail peduncle
+      const tailPivot = new THREE.Group();
+      tailPivot.position.set(-0.205, 0, 0);
+      const tailFin = new THREE.Mesh(tailGeo, palette.finMat);
+      tailPivot.add(tailFin);
+      fish.add(tailPivot);
+
+      // Position & scale variation
+      const fishScale = 0.85 + Math.random() * 0.35;
+      fish.scale.set(fishScale, fishScale, fishScale);
+
+      const startX = (Math.random() - 0.5) * 9;
+      const startY = BED_LEVEL + 0.7 + Math.random() * 1.9;
+      const startZ = (Math.random() - 0.5) * 3.6;
+      fish.position.set(startX, startY, startZ);
+
+      const initialYaw = Math.random() > 0.5 ? (Math.random() - 0.5) * 0.6 : Math.PI + (Math.random() - 0.5) * 0.6;
+      fish.rotation.y = initialYaw;
 
       fish.userData = {
-        speed: 0.8 + Math.random() * 0.6,
+        baseSpeed: 0.75 + Math.random() * 0.55,
         phase: Math.random() * Math.PI * 2,
-        direction: Math.random() > 0.5 ? 1 : -1,
-        yBase: fish.position.y
+        swimPhase: Math.random() * Math.PI * 2,
+        yaw: initialYaw,
+        targetYaw: initialYaw,
+        yBase: startY,
+        wanderTimer: 1.5 + Math.random() * 3.0,
+        bodyMesh: bodyMesh,
+        tailPivot: tailPivot,
+        pectoralLeft: pectoralLeft,
+        pectoralRight: pectoralRight
       };
-
-      if (fish.userData.direction === -1) {
-        fish.rotation.y = Math.PI;
-      }
 
       fishSchool.push(fish);
       scene.add(fish);
@@ -1497,7 +1675,7 @@
   function animate() {
     requestAnimationFrame(animate);
 
-    const delta = clock.getDelta();
+    const delta = Math.min(clock.getDelta(), 0.05);
     const elapsedTime = clock.getElapsedTime();
 
     // 1. Controls update
@@ -1539,21 +1717,72 @@
       plant.rotation.x = pData.baseRotX + sway * 0.5;
     });
 
-    // 5. Animate Fish Swimming
-    fishSchool.forEach(fish => {
-      const fData = fish.userData;
-      fish.position.x += fData.direction * fData.speed * delta;
-      fish.position.y = fData.yBase + Math.sin(elapsedTime * 3 + fData.phase) * 0.12;
+    // 5. Animate Fish Swimming (3D roaming, banking, articulated tail & pectoral fins)
+    const fishBoundX = RIVER_WIDTH / 2 - 1.1;
+    const fishBoundZ = RIVER_DEPTH / 2 - 0.7;
+    const healthSpeedFactor = 0.55 + 0.45 * (state.ecosystem / 100);
 
-      // Turn around at river bounds
-      if (fish.position.x > RIVER_WIDTH / 2 - 1.2) {
-        fData.direction = -1;
-        fish.rotation.y = Math.PI;
-      } else if (fish.position.x < -RIVER_WIDTH / 2 + 1.2) {
-        fData.direction = 1;
-        fish.rotation.y = 0;
+    for (let i = 0; i < fishSchool.length; i++) {
+      const fish = fishSchool[i];
+      if (!fish.visible) continue;
+
+      const fData = fish.userData;
+      const surge = 1.0 + 0.18 * Math.sin(elapsedTime * 1.4 + fData.phase);
+      const speed = fData.baseSpeed * healthSpeedFactor * surge;
+
+      // Gentle random wandering
+      fData.wanderTimer -= delta;
+      if (fData.wanderTimer <= 0) {
+        fData.targetYaw += (Math.random() - 0.5) * 0.85;
+        fData.yBase = THREE.MathUtils.clamp(
+          fData.yBase + (Math.random() - 0.5) * 0.6,
+          BED_LEVEL + 0.6,
+          WATER_LEVEL - 0.45
+        );
+        fData.wanderTimer = 1.8 + Math.random() * 2.8;
       }
-    });
+
+      // Smooth boundary avoidance inside river cross-section
+      if (Math.abs(fish.position.x) > fishBoundX || Math.abs(fish.position.z) > fishBoundZ) {
+        const aimX = -fish.position.x * 0.4;
+        const aimZ = -fish.position.z * 0.4;
+        fData.targetYaw = Math.atan2(-(aimZ - fish.position.z), aimX - fish.position.x);
+      }
+
+      // Shortest-angle yaw interpolation
+      let yawDiff = fData.targetYaw - fData.yaw;
+      while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+      while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+      fData.yaw += yawDiff * Math.min(1, delta * 2.5);
+
+      // Advance forward along local +X heading
+      fish.position.x += Math.cos(fData.yaw) * speed * delta;
+      fish.position.z += -Math.sin(fData.yaw) * speed * delta;
+      fish.position.x = THREE.MathUtils.clamp(fish.position.x, -RIVER_WIDTH / 2 + 0.5, RIVER_WIDTH / 2 - 0.5);
+      fish.position.z = THREE.MathUtils.clamp(fish.position.z, -RIVER_DEPTH / 2 + 0.4, RIVER_DEPTH / 2 - 0.4);
+
+      // Smooth vertical undulation & pitch
+      const targetY = fData.yBase + Math.sin(elapsedTime * 2.2 + fData.phase) * 0.11;
+      const prevY = fish.position.y;
+      fish.position.y += (targetY - fish.position.y) * Math.min(1, delta * 3.0);
+      const vy = (fish.position.y - prevY) / Math.max(delta, 0.001);
+
+      // Apply yaw, pitch, and inward turn banking (YZX Euler order)
+      fish.rotation.y = fData.yaw;
+      fish.rotation.z = THREE.MathUtils.clamp(vy * 0.32, -0.26, 0.26);
+      fish.rotation.x = THREE.MathUtils.clamp(-yawDiff * 0.35, -0.35, 0.35);
+
+      // Articulated tail sweep, subtle body counter-flex, and pectoral fin rowing
+      fData.swimPhase += delta * (7.5 + speed * 5.0);
+      const tailSweep = Math.sin(fData.swimPhase);
+      const turnEffort = Math.min(0.28, Math.abs(yawDiff) * 0.4);
+      fData.tailPivot.rotation.y = tailSweep * (0.36 + turnEffort);
+      fData.bodyMesh.rotation.y = -tailSweep * 0.065;
+
+      const pecFlutter = Math.sin(fData.swimPhase * 0.6) * 0.18;
+      fData.pectoralLeft.rotation.y = 0.42 + pecFlutter;
+      fData.pectoralRight.rotation.y = -0.42 - pecFlutter;
+    }
 
     // 6. Animate Oxygen Bubbles
     // Bubble activity depends on ecosystem health & oil blockade
